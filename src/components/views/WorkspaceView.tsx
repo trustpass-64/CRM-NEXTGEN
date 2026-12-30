@@ -1,6 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Calendar,
+  CheckCircle2,
   ExternalLink,
   FileSpreadsheet,
   FileText,
@@ -8,7 +10,9 @@ import {
   Mail,
   RefreshCw,
   Send,
+  ShieldCheck,
   Video,
+  XCircle,
 } from 'lucide-react';
 import {
   LeadRecord,
@@ -22,37 +26,58 @@ import {
   DriveFile,
   exportReportToGoogleSheet,
   GmailMessageSummary,
+  inspectGrantedWorkspaceTools,
   listDriveFiles,
   listRecentEmails,
   listUpcomingCalendarEvents,
   sendGmailMessage,
   uploadFileToDrive,
   WorkspaceAuthError,
+  WorkspaceToolCheck,
 } from '../../lib/workspaceApi';
 import { isSafeHttpUrl } from '../../lib/validation';
-import { WORKSPACE_ACCOUNT_EMAIL } from '../../lib/firebase';
+import { hasActiveWorkspaceToken, WORKSPACE_ACCOUNT_EMAIL } from '../../lib/firebase';
 import { ConfirmDialog } from '../ui/Modal';
 
 interface WorkspaceViewProps {
   leads: LeadRecord[];
   payments: PaymentRecord[];
   connectedWorkspaceEmail: string | null;
+  workspaceError?: string | null;
+  connectingWorkspace?: boolean;
   onReconnectWorkspace: () => Promise<void>;
+  onClearWorkspaceError?: () => void;
   onToast: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
 type WsTab = 'gmail' | 'drive' | 'calendar' | 'docs' | 'meet' | 'sheets';
 
+const DEFAULT_TOOL_CHECKS: WorkspaceToolCheck[] = [
+  { id: 'gmail', label: 'Gmail', scopeGranted: false },
+  { id: 'drive', label: 'Google Drive', scopeGranted: false },
+  { id: 'calendar', label: 'Calendar', scopeGranted: false },
+  { id: 'docs', label: 'Google Docs', scopeGranted: false },
+  { id: 'meet', label: 'Google Meet', scopeGranted: false },
+  { id: 'sheets', label: 'Google Sheets', scopeGranted: false },
+];
+
 export function WorkspaceView({
   leads,
   payments,
   connectedWorkspaceEmail,
+  workspaceError,
+  connectingWorkspace = false,
   onReconnectWorkspace,
+  onClearWorkspaceError,
   onToast,
 }: WorkspaceViewProps) {
   const [tab, setTab] = useState<WsTab>('gmail');
   const [needsAuth, setNeedsAuth] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const [toolChecks, setToolChecks] = useState<WorkspaceToolCheck[]>(DEFAULT_TOOL_CHECKS);
+  const [checkingTools, setCheckingTools] = useState(false);
+  const [verifiedEmail, setVerifiedEmail] = useState<string | null>(null);
 
   // Gmail
   const [emails, setEmails] = useState<GmailMessageSummary[]>([]);
@@ -97,12 +122,44 @@ export function WorkspaceView({
     action: () => Promise<void>;
   } | null>(null);
 
+  const runToolCheck = useCallback(async () => {
+    setCheckingTools(true);
+    try {
+      const res = await inspectGrantedWorkspaceTools();
+      setToolChecks(res.tools);
+      setVerifiedEmail(res.email);
+      setNeedsAuth(!hasActiveWorkspaceToken());
+    } catch (err) {
+      setToolChecks(DEFAULT_TOOL_CHECKS);
+      setVerifiedEmail(null);
+      if (err instanceof WorkspaceAuthError) {
+        setNeedsAuth(true);
+      } else {
+        setInlineError(err instanceof Error ? err.message : 'Unable to verify Google tool permissions.');
+      }
+    } finally {
+      setCheckingTools(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (hasActiveWorkspaceToken()) {
+      void runToolCheck();
+    } else {
+      setToolChecks(DEFAULT_TOOL_CHECKS);
+      setVerifiedEmail(null);
+    }
+  }, [connectedWorkspaceEmail, runToolCheck]);
+
   function handleWsError(err: unknown, fallback: string) {
     if (err instanceof WorkspaceAuthError) {
       setNeedsAuth(true);
+      setInlineError(err.message);
       onToast(`Connect ${WORKSPACE_ACCOUNT_EMAIL} to use Google Workspace tools.`, 'error');
     } else {
-      onToast(err instanceof Error ? err.message : fallback, 'error');
+      const msg = err instanceof Error ? err.message : fallback;
+      setInlineError(msg);
+      onToast(msg, 'error');
     }
   }
 
@@ -165,8 +222,19 @@ export function WorkspaceView({
     { id: 'sheets', label: 'Google Sheets', icon: <FileSpreadsheet className="h-3.5 w-3.5" /> },
   ];
 
+  const liveEmail = verifiedEmail || connectedWorkspaceEmail;
+  const hasLiveToken = hasActiveWorkspaceToken();
   const isCompanyGmail =
-    connectedWorkspaceEmail?.toLowerCase() === WORKSPACE_ACCOUNT_EMAIL.toLowerCase();
+    hasLiveToken && liveEmail?.toLowerCase() === WORKSPACE_ACCOUNT_EMAIL.toLowerCase();
+  const grantedCount = toolChecks.filter((t) => t.scopeGranted).length;
+  const activeError = workspaceError || inlineError;
+
+  async function handleConnectClick() {
+    setInlineError(null);
+    onClearWorkspaceError?.();
+    await onReconnectWorkspace();
+    await runToolCheck();
+  }
 
   return (
     <div className="space-y-6">
@@ -181,50 +249,142 @@ export function WorkspaceView({
             without changing your employee CRM login.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={async () => {
-            await onReconnectWorkspace();
-            setNeedsAuth(false);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          {connectedWorkspaceEmail
-            ? `Switch / Reconnect (${WORKSPACE_ACCOUNT_EMAIL})`
-            : `Connect ${WORKSPACE_ACCOUNT_EMAIL}`}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void runToolCheck()}
+            disabled={checkingTools || connectingWorkspace}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
+          >
+            <ShieldCheck className={`h-3.5 w-3.5 ${checkingTools ? 'animate-pulse' : ''}`} />
+            {checkingTools ? 'Checking...' : 'Check Tools'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleConnectClick()}
+            disabled={connectingWorkspace}
+            className="inline-flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-800 disabled:opacity-60 whitespace-nowrap"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${connectingWorkspace ? 'animate-spin' : ''}`} />
+            {connectingWorkspace
+              ? 'Connecting...'
+              : hasLiveToken
+                ? `Switch / Reconnect (${WORKSPACE_ACCOUNT_EMAIL})`
+                : `Connect ${WORKSPACE_ACCOUNT_EMAIL}`}
+          </button>
+        </div>
       </div>
 
+      {/* Live connection banner */}
       <div
         className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-2.5 text-xs ${
-          connectedWorkspaceEmail && isCompanyGmail
+          isCompanyGmail && grantedCount === 6
             ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-            : connectedWorkspaceEmail
+            : hasLiveToken
               ? 'border-amber-200 bg-amber-50 text-amber-900'
               : 'border-slate-200 bg-white text-slate-700'
         }`}
       >
         <span>
-          {connectedWorkspaceEmail && isCompanyGmail
-            ? `Connected for all Google tools: ${connectedWorkspaceEmail}`
-            : connectedWorkspaceEmail
-              ? `Currently connected as ${connectedWorkspaceEmail}. For the company mailbox, reconnect with ${WORKSPACE_ACCOUNT_EMAIL}.`
+          {isCompanyGmail && grantedCount === 6
+            ? `Connected for all 6 Google tools: ${liveEmail}`
+            : hasLiveToken
+              ? `Connected as ${liveEmail || 'Google account'} (${grantedCount}/6 tools granted). If any tool is missing, reconnect and tap "Select all" on Google's permission screen.`
               : `Google tools are not connected yet. Click "Connect ${WORKSPACE_ACCOUNT_EMAIL}" to authorize Gmail, Drive, Calendar, Docs, Meet, and Sheets.`}
+        </span>
+        <span className="font-mono text-[11px] font-medium">
+          {grantedCount}/6 tools authorized
         </span>
       </div>
 
-      {needsAuth && (
+      {/* Persistent inline error diagnostics */}
+      {activeError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <div className="space-y-1">
+                <div className="font-semibold">Connection / Tool Error</div>
+                <p>{activeError}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setInlineError(null);
+                onClearWorkspaceError?.();
+              }}
+              className="shrink-0 text-[11px] font-medium text-rose-700 underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 6-Tool Live Authorization Grid */}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+        {toolChecks.map((tool) => (
+          <button
+            key={tool.id}
+            type="button"
+            onClick={() => setTab(tool.id)}
+            className={`flex flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+              tab === tool.id
+                ? 'border-blue-600 bg-blue-50/40'
+                : 'border-slate-200 bg-white hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex w-full items-center justify-between gap-1">
+              <span className="text-xs font-semibold text-slate-900">{tool.label}</span>
+              {tool.scopeGranted ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+              ) : (
+                <XCircle className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              )}
+            </div>
+            <span
+              className={`text-[11px] ${
+                tool.scopeGranted ? 'text-emerald-700 font-medium' : 'text-slate-500'
+              }`}
+            >
+              {tool.scopeGranted ? 'Authorized' : 'Not granted'}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      {/* Checklist shown whenever tools aren't all connected */}
+      {(!hasLiveToken || grantedCount < 6) && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950">
+          <div className="font-semibold">Quick checklist if connection fails:</div>
+          <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-amber-900">
+            <li>
+              In <strong>Google Cloud Console → Google Auth Platform → Audience → Test users</strong> (project{' '}
+              <span className="font-mono">My Project 14320</span>), tap <strong>+ Add users</strong> and add{' '}
+              <span className="font-mono font-semibold">{WORKSPACE_ACCOUNT_EMAIL}</span>, then save.
+            </li>
+            <li>
+              Allow pop-ups for this site in your browser, then tap <strong>Connect {WORKSPACE_ACCOUNT_EMAIL}</strong>.
+            </li>
+            <li>
+              On Google&apos;s permission screen, tap <strong>Select all</strong> so all 6 tools (Gmail, Drive, Calendar, Docs, Meet, Sheets) turn green above.
+            </li>
+          </ol>
+        </div>
+      )}
+
+      {needsAuth && !activeError && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
           <span>
             Your in-memory Google Workspace token expired or was not granted. Reconnect to continue using live Workspace APIs.
           </span>
           <button
             type="button"
-            onClick={async () => {
-              await onReconnectWorkspace();
-              setNeedsAuth(false);
-            }}
+            onClick={() => void handleConnectClick()}
             className="rounded-md bg-amber-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-800"
           >
             Authorize with Google

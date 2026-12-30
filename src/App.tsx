@@ -27,6 +27,7 @@ import {
   formatAuthError,
   getConnectedWorkspaceEmail,
   googleSignIn,
+  hasActiveWorkspaceToken,
   initAuth,
   logout,
   sendPasswordReset,
@@ -91,6 +92,8 @@ export default function App() {
   const [authNoticeTone, setAuthNoticeTone] = useState<'error' | 'success' | 'warning'>('warning');
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [connectedWorkspaceEmail, setConnectedWorkspaceEmail] = useState<string | null>(null);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [connectingWorkspace, setConnectingWorkspace] = useState(false);
 
   const [activeRoute, setActiveRoute] = useState<AppRoute>('dashboard');
   const [brandFilter, setBrandFilter] = useState<BrandFilter>('ALL');
@@ -176,6 +179,7 @@ export default function App() {
       () => {
         setProfile(null);
         setConnectedWorkspaceEmail(null);
+        setWorkspaceError(null);
         setIsCheckingAuth(false);
       },
     );
@@ -394,10 +398,16 @@ export default function App() {
 
   // Connect Google Workspace tools (nextgenwebserv@gmail.com) WITHOUT replacing employee CRM session
   const handleReconnectWorkspace = async () => {
+    setConnectingWorkspace(true);
+    setWorkspaceError(null);
     try {
-      const { email } = await connectWorkspaceAccount();
+      const { email, grantedScopes } = await connectWorkspaceAccount();
       setConnectedWorkspaceEmail(email);
-      if (email && email.toLowerCase() !== WORKSPACE_ACCOUNT_EMAIL.toLowerCase()) {
+      if (grantedScopes.length > 0 && grantedScopes.length < 8) {
+        const msg = `Connected ${email || WORKSPACE_ACCOUNT_EMAIL}, but some Google tool permissions were skipped. Reconnect and tap "Select all" on Google's permission screen.`;
+        setWorkspaceError(msg);
+        notify(msg, 'info');
+      } else if (email && email.toLowerCase() !== WORKSPACE_ACCOUNT_EMAIL.toLowerCase()) {
         notify(
           `Connected as ${email}. Switch to ${WORKSPACE_ACCOUNT_EMAIL} if you want to use the company account.`,
           'info',
@@ -406,7 +416,12 @@ export default function App() {
         notify(`Connected ${email || WORKSPACE_ACCOUNT_EMAIL} for all Google tools.`, 'success');
       }
     } catch (err) {
-      notify(formatAuthError(err), 'error');
+      const msg = formatAuthError(err);
+      setConnectedWorkspaceEmail(getConnectedWorkspaceEmail());
+      setWorkspaceError(msg);
+      notify(msg, 'error');
+    } finally {
+      setConnectingWorkspace(false);
     }
   };
 
@@ -434,6 +449,7 @@ export default function App() {
     await logout();
     setProfile(null);
     setConnectedWorkspaceEmail(null);
+    setWorkspaceError(null);
     setLeads([]);
     setPayments([]);
     setContacts([]);
@@ -555,14 +571,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveRoute('workspace')}
-                title={`Google Tools: ${connectedWorkspaceEmail || 'Not connected'}`}
+                title={`Google Tools: ${
+                  connectedWorkspaceEmail && hasActiveWorkspaceToken()
+                    ? connectedWorkspaceEmail
+                    : 'Not connected'
+                }`}
                 className={`hidden md:inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium ${
+                  hasActiveWorkspaceToken() &&
                   connectedWorkspaceEmail?.toLowerCase() === WORKSPACE_ACCOUNT_EMAIL.toLowerCase()
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
-                {connectedWorkspaceEmail
+                {connectedWorkspaceEmail && hasActiveWorkspaceToken()
                   ? connectedWorkspaceEmail
                   : `Link ${WORKSPACE_ACCOUNT_EMAIL}`}
               </button>
@@ -815,7 +836,10 @@ export default function App() {
                 leads={leads}
                 payments={payments}
                 connectedWorkspaceEmail={connectedWorkspaceEmail}
+                workspaceError={workspaceError}
+                connectingWorkspace={connectingWorkspace}
                 onReconnectWorkspace={handleReconnectWorkspace}
+                onClearWorkspaceError={() => setWorkspaceError(null)}
                 onToast={notify}
               />
             )}

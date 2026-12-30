@@ -5,6 +5,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -84,7 +85,7 @@ for (const scope of WORKSPACE_SCOPES) {
   workspaceProvider.addScope(scope);
 }
 workspaceProvider.setCustomParameters({
-  prompt: 'select_account',
+  prompt: 'select_account consent',
   login_hint: WORKSPACE_ACCOUNT_EMAIL,
 });
 
@@ -121,9 +122,21 @@ export function formatAuthError(error: unknown): string {
     case 'auth/too-many-requests':
       return 'Too many failed attempts. Wait a few minutes before trying again.';
     case 'auth/popup-blocked':
-      return 'Google sign-in popup was blocked by your browser. Please allow pop-ups and try again.';
+      return 'Google sign-in popup was blocked by your browser. Please allow pop-ups for this site and try again.';
     case 'auth/popup-closed-by-user':
-      return 'Google sign-in window was closed before completing.';
+      return 'Google sign-in window was closed before finishing. Tap Connect again and complete the Google prompts.';
+    case 'auth/cancelled-popup-request':
+      return 'Another Google sign-in window was already open. Close extra pop-ups and tap Connect once.';
+    case 'auth/user-mismatch':
+      return `Please choose ${WORKSPACE_ACCOUNT_EMAIL} (matching your signed-in Google account) in the Google popup.`;
+    case 'auth/unauthorized-domain':
+      return 'This app URL is not yet authorized in Firebase Console → Authentication → Settings → Authorized domains.';
+    case 'auth/network-request-failed':
+      return 'Network connection interrupted while contacting Google. Check your internet and try again.';
+    case 'auth/account-exists-with-different-credential':
+      return 'That email is already registered with a different sign-in method. Sign in with the original method first.';
+    case 'auth/internal-error':
+      return `Google returned an internal authorization error. Confirm ${WORKSPACE_ACCOUNT_EMAIL} is added under Test users in Google Cloud Console → Google Auth Platform → Audience.`;
     case 'auth/requires-recent-login':
       return 'For security, please sign out and sign back in before changing your password.';
     default: {
@@ -288,13 +301,53 @@ export async function googleSignIn(): Promise<{ user: User; accessToken: string 
  */
 export async function connectWorkspaceAccount(): Promise<{
   email: string | null;
-  accessToken: string | null;
+  accessToken: string;
+  grantedScopes: string[];
 }> {
-  const result = await signInWithPopup(getWorkspaceAuth(), workspaceProvider);
+  let result;
+  const current = auth.currentUser;
+  const signedInWithGoogle =
+    current !== null &&
+    current.providerData.some((p) => p.providerId === 'google.com');
+
+  if (signedInWithGoogle && current && current.email?.toLowerCase() === WORKSPACE_ACCOUNT_EMAIL.toLowerCase()) {
+    // Reuse the primary auth popup channel when already signed in as the company Gmail
+    result = await reauthenticateWithPopup(current, workspaceProvider);
+  } else {
+    result = await signInWithPopup(getWorkspaceAuth(), workspaceProvider);
+  }
+
   const credential = GoogleAuthProvider.credentialFromResult(result);
-  cachedAccessToken = credential?.accessToken ?? null;
+  const accessToken = credential?.accessToken ?? null;
+  if (!accessToken) {
+    throw new Error(
+      'Google sign-in completed, but no access token was returned. Please click Connect again and allow all requested permissions.',
+    );
+  }
+
+  cachedAccessToken = accessToken;
   connectedWorkspaceEmail = result.user.email ?? null;
-  return { email: connectedWorkspaceEmail, accessToken: cachedAccessToken };
+
+  // Verify exact granted scopes with Google tokeninfo (in-memory only)
+  let grantedScopes: string[] = [];
+  try {
+    const infoRes = await fetch(
+      `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+    );
+    if (infoRes.ok) {
+      const info = (await infoRes.json()) as { scope?: string; email?: string };
+      if (info.scope) {
+        grantedScopes = info.scope.split(/\s+/).filter(Boolean);
+      }
+      if (info.email && !connectedWorkspaceEmail) {
+        connectedWorkspaceEmail = info.email;
+      }
+    }
+  } catch {
+    // tokeninfo check is best-effort
+  }
+
+  return { email: connectedWorkspaceEmail, accessToken, grantedScopes };
 }
 
 export async function refreshWorkspaceToken(): Promise<string | null> {
@@ -304,6 +357,10 @@ export async function refreshWorkspaceToken(): Promise<string | null> {
 
 export function getAccessToken(): string | null {
   return cachedAccessToken;
+}
+
+export function hasActiveWorkspaceToken(): boolean {
+  return Boolean(cachedAccessToken);
 }
 
 export function getConnectedWorkspaceEmail(): string | null {

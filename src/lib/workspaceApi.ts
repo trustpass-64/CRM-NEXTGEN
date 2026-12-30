@@ -1,14 +1,40 @@
-import { getAccessToken, refreshWorkspaceToken } from './firebase';
+import { getAccessToken, WORKSPACE_ACCOUNT_EMAIL, WORKSPACE_SCOPES } from './firebase';
 
 export class WorkspaceAuthError extends Error {
-  constructor(message = 'Google Workspace authorization expired or missing. Please reconnect.') {
+  constructor(message = `Google Workspace is not connected yet. Click "Connect ${WORKSPACE_ACCOUNT_EMAIL}" to authorize.`) {
     super(message);
     this.name = 'WorkspaceAuthError';
   }
 }
 
+function parseGoogleApiError(status: number, rawText: string): string {
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: {
+        message?: string;
+        status?: string;
+        details?: { reason?: string; metadata?: { activationUrl?: string; serviceTitle?: string } }[];
+      };
+    };
+    const msg = parsed.error?.message || rawText.slice(0, 180);
+    const details = parsed.error?.details ?? [];
+    const scopeErr = details.find((d) => d.reason === 'ACCESS_TOKEN_SCOPE_INSUFFICIENT');
+    if (scopeErr || /insufficient authentication scopes/i.test(msg)) {
+      return `Permission missing for this Google tool. Click "Connect ${WORKSPACE_ACCOUNT_EMAIL}" and check "Select all" on Google's permission screen.`;
+    }
+    const disabledErr = details.find((d) => d.reason === 'SERVICE_DISABLED');
+    if (disabledErr || /has not been used in project|is disabled/i.test(msg)) {
+      const apiName = disabledErr?.metadata?.serviceTitle || 'this Google API';
+      return `${apiName} is disabled in your Google Cloud project (argon-zoo-460321-e4). Enable it in Google Cloud Console → APIs & Services → Library, wait 1 minute, then retry.`;
+    }
+    return `Google API error (${status}): ${msg}`;
+  } catch {
+    return `Google API error (${status}): ${rawText.slice(0, 180)}`;
+  }
+}
+
 async function wsFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
-  let token = getAccessToken();
+  const token = getAccessToken();
   if (!token) {
     throw new WorkspaceAuthError();
   }
@@ -18,25 +44,91 @@ async function wsFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
     headers.set('Content-Type', 'application/json');
   }
 
-  let res = await fetch(url, { ...options, headers });
+  const res = await fetch(url, { ...options, headers });
   if (res.status === 401) {
-    token = await refreshWorkspaceToken();
-    if (!token) throw new WorkspaceAuthError();
-    headers.set('Authorization', `Bearer ${token}`);
-    res = await fetch(url, { ...options, headers });
-  }
-  if (res.status === 401) {
-    throw new WorkspaceAuthError();
+    throw new WorkspaceAuthError(
+      `Your Google Workspace token expired. Click "Connect ${WORKSPACE_ACCOUNT_EMAIL}" to reconnect.`,
+    );
   }
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(`Google API error (${res.status}): ${errText.slice(0, 200)}`);
+    throw new Error(parseGoogleApiError(res.status, errText));
   }
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('application/json')) {
     return (await res.json()) as T;
   }
   return {} as T;
+}
+
+export interface WorkspaceToolCheck {
+  id: 'gmail' | 'drive' | 'calendar' | 'docs' | 'meet' | 'sheets';
+  label: string;
+  scopeGranted: boolean;
+}
+
+export async function inspectGrantedWorkspaceTools(): Promise<{
+  email: string | null;
+  tools: WorkspaceToolCheck[];
+}> {
+  const token = getAccessToken();
+  if (!token) {
+    return {
+      email: null,
+      tools: [
+        { id: 'gmail', label: 'Gmail', scopeGranted: false },
+        { id: 'drive', label: 'Google Drive', scopeGranted: false },
+        { id: 'calendar', label: 'Calendar', scopeGranted: false },
+        { id: 'docs', label: 'Google Docs', scopeGranted: false },
+        { id: 'meet', label: 'Google Meet', scopeGranted: false },
+        { id: 'sheets', label: 'Google Sheets', scopeGranted: false },
+      ],
+    };
+  }
+  const res = await fetch(
+    `https://www.googleapis.com/oauth2/v3/tokeninfo?access_token=${encodeURIComponent(token)}`,
+  );
+  if (!res.ok) {
+    throw new WorkspaceAuthError();
+  }
+  const info = (await res.json()) as { scope?: string; email?: string };
+  const granted = new Set((info.scope || '').split(/\s+/).filter(Boolean));
+  const has = (s: string) => granted.has(s);
+  return {
+    email: info.email ?? null,
+    tools: [
+      {
+        id: 'gmail',
+        label: 'Gmail',
+        scopeGranted: has(WORKSPACE_SCOPES[3]) && has(WORKSPACE_SCOPES[4]),
+      },
+      {
+        id: 'drive',
+        label: 'Google Drive',
+        scopeGranted: has(WORKSPACE_SCOPES[0]) || has(WORKSPACE_SCOPES[1]),
+      },
+      {
+        id: 'calendar',
+        label: 'Calendar',
+        scopeGranted: has(WORKSPACE_SCOPES[5]),
+      },
+      {
+        id: 'docs',
+        label: 'Google Docs',
+        scopeGranted: has(WORKSPACE_SCOPES[6]),
+      },
+      {
+        id: 'meet',
+        label: 'Google Meet',
+        scopeGranted: has(WORKSPACE_SCOPES[7]),
+      },
+      {
+        id: 'sheets',
+        label: 'Google Sheets',
+        scopeGranted: has(WORKSPACE_SCOPES[2]),
+      },
+    ],
+  };
 }
 
 // ---------- Google Drive ----------
