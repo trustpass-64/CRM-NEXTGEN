@@ -1,0 +1,818 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrapSuperAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'trustpass64@gmail.com' ||
+        request.auth.token.email == 'nextgenwebserv@gmail.com'
+      );
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasProfile() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isActiveUser() {
+      return isBootstrapSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE');
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapSuperAdmin() || (hasProfile() && userDoc().role == 'SUPER_ADMIN' && userDoc().status == 'ACTIVE');
+    }
+
+    function isBrandAdmin(ws) {
+      return isSuperAdmin() || (
+        hasProfile() &&
+        userDoc().status == 'ACTIVE' &&
+        userDoc().role == 'BRAND_ADMIN' &&
+        ws in userDoc().workspaces
+      );
+    }
+
+    function canAccessWorkspace(ws) {
+      return isSuperAdmin() || (
+        hasProfile() &&
+        userDoc().status == 'ACTIVE' &&
+        ws in userDoc().workspaces
+      );
+    }
+
+    function canWriteFinance(ws) {
+      return isSuperAdmin() || (
+        hasProfile() &&
+        userDoc().status == 'ACTIVE' &&
+        ws in userDoc().workspaces &&
+        userDoc().role in ['BRAND_ADMIN', 'SALES_EXECUTIVE', 'PROJECT_MANAGER']
+      );
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isValidStringArray(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // Validation blueprints (never reference resource/existing inside these helpers)
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'workspaces', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'workspaces', 'designation', 'department', 'phone', 'status', 'joiningDate', 'timezone', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 200
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['SUPER_ADMIN', 'BRAND_ADMIN', 'SALES_EXECUTIVE', 'PROJECT_MANAGER', 'EMPLOYEE']
+        && isValidStringArray(data.workspaces, 3)
+        && data.workspaces.hasOnly(['UPSKILLS', 'NEXTGEN', 'COMMON'])
+        && data.status in ['ACTIVE', 'INACTIVE', 'PENDING']
+        && isValidOptionalString(data, 'designation', 100)
+        && isValidOptionalString(data, 'department', 100)
+        && isValidOptionalString(data, 'phone', 40)
+        && isValidOptionalString(data, 'joiningDate', 40)
+        && isValidOptionalString(data, 'timezone', 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasAll(['workspaceId', 'fullName', 'mobile', 'source', 'status', 'expectedValueCents', 'version', 'archived', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'fullName', 'mobile', 'email', 'city', 'state', 'organization', 'source', 'campaign', 'status', 'interest', 'expectedValueCents', 'notes', 'nextFollowUpDate', 'assignedTo', 'assignedName', 'dedupeKey', 'convertedContactId', 'lat', 'lng', 'version', 'archived', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId in ['UPSKILLS', 'NEXTGEN']
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.mobile is string && data.mobile.size() >= 5 && data.mobile.size() <= 30
+        && isValidOptionalString(data, 'email', 200)
+        && isValidOptionalString(data, 'city', 80)
+        && isValidOptionalString(data, 'state', 80)
+        && isValidOptionalString(data, 'organization', 160)
+        && data.source in ['Website', 'WhatsApp', 'Facebook', 'Instagram', 'Google', 'Referral', 'Direct Contact', 'Partner Institute', 'Other']
+        && isValidOptionalString(data, 'campaign', 100)
+        && data.status in ['New', 'Contacted', 'Interested', 'Meeting Scheduled', 'Proposal Sent', 'Negotiation', 'Converted', 'Lost', 'Not Interested']
+        && isValidOptionalString(data, 'interest', 160)
+        && data.expectedValueCents is number && data.expectedValueCents >= 0 && data.expectedValueCents <= 10000000000
+        && isValidOptionalString(data, 'notes', 2000)
+        && isValidOptionalString(data, 'nextFollowUpDate', 40)
+        && isValidOptionalString(data, 'assignedTo', 128)
+        && isValidOptionalString(data, 'assignedName', 120)
+        && isValidOptionalString(data, 'dedupeKey', 240)
+        && isValidOptionalString(data, 'convertedContactId', 128)
+        && isValidOptionalNumber(data, 'lat', -90, 90)
+        && isValidOptionalNumber(data, 'lng', -180, 180)
+        && data.version is number && data.version >= 1
+        && data.archived is bool
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeadActivity(data) {
+      return data.keys().hasAll(['leadId', 'workspaceId', 'type', 'summary', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['leadId', 'workspaceId', 'type', 'summary', 'fromStatus', 'toStatus', 'ownerId', 'actorName', 'createdAt'])
+        && isValidId(data.leadId)
+        && data.workspaceId in ['UPSKILLS', 'NEXTGEN']
+        && data.type in ['CREATED', 'STATUS_CHANGE', 'NOTE', 'FOLLOW_UP', 'CONVERTED', 'ASSIGNED', 'EDITED', 'ARCHIVED']
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+        && isValidOptionalString(data, 'fromStatus', 60)
+        && isValidOptionalString(data, 'toStatus', 60)
+        && isValidOptionalString(data, 'actorName', 120)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFollowUp(data) {
+      return data.keys().hasAll(['workspaceId', 'entityType', 'entityId', 'entityName', 'type', 'dueAt', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'entityType', 'entityId', 'entityName', 'type', 'dueAt', 'nextFollowUpAt', 'notes', 'status', 'assignedTo', 'assignedName', 'meetLink', 'calendarEventId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId in ['UPSKILLS', 'NEXTGEN']
+        && data.entityType in ['LEAD', 'CONTACT']
+        && isValidId(data.entityId)
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 160
+        && data.type in ['Call', 'WhatsApp', 'Email', 'Meeting']
+        && data.dueAt is string && data.dueAt.size() <= 40
+        && isValidOptionalString(data, 'nextFollowUpAt', 40)
+        && isValidOptionalString(data, 'notes', 1500)
+        && data.status in ['Pending', 'Completed', 'Rescheduled']
+        && isValidOptionalString(data, 'assignedTo', 128)
+        && isValidOptionalString(data, 'assignedName', 120)
+        && isValidOptionalString(data, 'meetLink', 300)
+        && isValidOptionalString(data, 'calendarEventId', 200)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContact(data) {
+      return data.keys().hasAll(['workspaceId', 'fullName', 'mobile', 'type', 'archived', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'fullName', 'mobile', 'email', 'organization', 'city', 'state', 'type', 'sourceLeadId', 'notes', 'lat', 'lng', 'archived', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId in ['UPSKILLS', 'NEXTGEN']
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.mobile is string && data.mobile.size() >= 5 && data.mobile.size() <= 30
+        && isValidOptionalString(data, 'email', 200)
+        && isValidOptionalString(data, 'organization', 160)
+        && isValidOptionalString(data, 'city', 80)
+        && isValidOptionalString(data, 'state', 80)
+        && data.type in ['Customer', 'Client', 'Student']
+        && isValidOptionalString(data, 'sourceLeadId', 128)
+        && isValidOptionalString(data, 'notes', 2000)
+        && isValidOptionalNumber(data, 'lat', -90, 90)
+        && isValidOptionalNumber(data, 'lng', -180, 180)
+        && data.archived is bool
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll(['workspaceId', 'title', 'duration', 'feeCents', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'title', 'description', 'duration', 'feeCents', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'UPSKILLS'
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isValidOptionalString(data, 'description', 1500)
+        && data.duration is string && data.duration.size() >= 1 && data.duration.size() <= 60
+        && data.feeCents is number && data.feeCents >= 0 && data.feeCents <= 1000000000
+        && data.status in ['Active', 'Archived']
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBatch(data) {
+      return data.keys().hasAll(['workspaceId', 'name', 'courseId', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'name', 'courseId', 'courseTitle', 'instructorName', 'startDate', 'endDate', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'UPSKILLS'
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidId(data.courseId)
+        && isValidOptionalString(data, 'courseTitle', 160)
+        && isValidOptionalString(data, 'instructorName', 120)
+        && isValidOptionalString(data, 'startDate', 40)
+        && isValidOptionalString(data, 'endDate', 40)
+        && data.status in ['Upcoming', 'Ongoing', 'Completed']
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['workspaceId', 'fullName', 'mobile', 'courseId', 'admissionStatus', 'feeCents', 'paidCents', 'certificateStatus', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'contactId', 'fullName', 'mobile', 'email', 'courseId', 'courseTitle', 'batchId', 'batchName', 'instructorName', 'partnerId', 'referralCode', 'admissionDate', 'admissionStatus', 'feeCents', 'paidCents', 'certificateStatus', 'certificateRef', 'certificateIssuedAt', 'certificateDocUrl', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'UPSKILLS'
+        && isValidOptionalString(data, 'contactId', 128)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.mobile is string && data.mobile.size() >= 5 && data.mobile.size() <= 30
+        && isValidOptionalString(data, 'email', 200)
+        && isValidId(data.courseId)
+        && isValidOptionalString(data, 'courseTitle', 160)
+        && isValidOptionalString(data, 'batchId', 128)
+        && isValidOptionalString(data, 'batchName', 120)
+        && isValidOptionalString(data, 'instructorName', 120)
+        && isValidOptionalString(data, 'partnerId', 128)
+        && isValidOptionalString(data, 'referralCode', 60)
+        && isValidOptionalString(data, 'admissionDate', 40)
+        && data.admissionStatus in ['Enrolled', 'In Progress', 'Completed', 'Dropped']
+        && data.feeCents is number && data.feeCents >= 0 && data.feeCents <= 1000000000
+        && data.paidCents is number && data.paidCents >= 0 && data.paidCents <= 1000000000
+        && data.certificateStatus in ['Not Eligible', 'Pending', 'Issued']
+        && isValidOptionalString(data, 'certificateRef', 80)
+        && isValidOptionalString(data, 'certificateIssuedAt', 40)
+        && isValidOptionalString(data, 'certificateDocUrl', 400)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPartner(data) {
+      return data.keys().hasAll(['workspaceId', 'name', 'referralCode', 'commissionPercent', 'agreementStatus', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'name', 'contactName', 'mobile', 'email', 'city', 'address', 'referralCode', 'commissionPercent', 'agreementStatus', 'lat', 'lng', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'UPSKILLS'
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && isValidOptionalString(data, 'contactName', 120)
+        && isValidOptionalString(data, 'mobile', 30)
+        && isValidOptionalString(data, 'email', 200)
+        && isValidOptionalString(data, 'city', 80)
+        && isValidOptionalString(data, 'address', 300)
+        && data.referralCode is string && data.referralCode.size() >= 2 && data.referralCode.size() <= 40
+        && data.commissionPercent is number && data.commissionPercent >= 0 && data.commissionPercent <= 100
+        && data.agreementStatus in ['Pending', 'Active', 'Expired']
+        && isValidOptionalNumber(data, 'lat', -90, 90)
+        && isValidOptionalNumber(data, 'lng', -180, 180)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommission(data) {
+      return data.keys().hasAll(['workspaceId', 'partnerId', 'studentId', 'sourcePaymentId', 'amountCents', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'partnerId', 'partnerName', 'studentId', 'studentName', 'sourcePaymentId', 'amountCents', 'ratePercent', 'status', 'payoutRef', 'paidAt', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'UPSKILLS'
+        && isValidId(data.partnerId)
+        && isValidOptionalString(data, 'partnerName', 160)
+        && isValidId(data.studentId)
+        && isValidOptionalString(data, 'studentName', 120)
+        && isValidId(data.sourcePaymentId)
+        && data.amountCents is number && data.amountCents >= 0 && data.amountCents <= 1000000000
+        && isValidOptionalNumber(data, 'ratePercent', 0, 100)
+        && data.status in ['Payable', 'Paid']
+        && isValidOptionalString(data, 'payoutRef', 120)
+        && isValidOptionalString(data, 'paidAt', 40)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuotation(data) {
+      return data.keys().hasAll(['workspaceId', 'quoteNumber', 'clientName', 'items', 'totalCents', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'quoteNumber', 'clientName', 'clientId', 'items', 'subtotalCents', 'discountCents', 'taxCents', 'totalCents', 'status', 'validUntil', 'docUrl', 'notes', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'NEXTGEN'
+        && data.quoteNumber is string && data.quoteNumber.size() >= 1 && data.quoteNumber.size() <= 60
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && isValidOptionalString(data, 'clientId', 128)
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map
+        && isValidOptionalNumber(data, 'subtotalCents', 0, 10000000000)
+        && isValidOptionalNumber(data, 'discountCents', 0, 10000000000)
+        && isValidOptionalNumber(data, 'taxCents', 0, 10000000000)
+        && data.totalCents is number && data.totalCents >= 0 && data.totalCents <= 10000000000
+        && data.status in ['Draft', 'Sent', 'Viewed', 'Accepted', 'Rejected', 'Expired']
+        && isValidOptionalString(data, 'validUntil', 40)
+        && isValidOptionalString(data, 'docUrl', 400)
+        && isValidOptionalString(data, 'notes', 1500)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAgreement(data) {
+      return data.keys().hasAll(['workspaceId', 'title', 'clientName', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'title', 'clientName', 'clientId', 'projectId', 'startDate', 'expiryDate', 'status', 'docUrl', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'NEXTGEN'
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && isValidOptionalString(data, 'clientId', 128)
+        && isValidOptionalString(data, 'projectId', 128)
+        && isValidOptionalString(data, 'startDate', 40)
+        && isValidOptionalString(data, 'expiryDate', 40)
+        && data.status in ['Draft', 'Sent', 'Signed', 'Expired']
+        && isValidOptionalString(data, 'docUrl', 400)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['workspaceId', 'name', 'clientName', 'status', 'budgetCents', 'paidCents', 'progressPercent', 'version', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'name', 'clientId', 'clientName', 'description', 'status', 'budgetCents', 'paidCents', 'paymentStatus', 'progressPercent', 'startDate', 'deadline', 'assignedTeam', 'version', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId == 'NEXTGEN'
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && isValidOptionalString(data, 'clientId', 128)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && isValidOptionalString(data, 'description', 2000)
+        && data.status in ['Requirement Gathering', 'Planning', 'Design', 'Development', 'Testing', 'Client Review', 'Deployment', 'Completed', 'On Hold', 'Cancelled']
+        && data.budgetCents is number && data.budgetCents >= 0 && data.budgetCents <= 10000000000
+        && data.paidCents is number && data.paidCents >= 0 && data.paidCents <= 10000000000
+        && (!( 'paymentStatus' in data) || data.paymentStatus in ['Unpaid', 'Partial', 'Paid'])
+        && data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100
+        && isValidOptionalString(data, 'startDate', 40)
+        && isValidOptionalString(data, 'deadline', 40)
+        && (!( 'assignedTeam' in data) || isValidStringArray(data.assignedTeam, 15))
+        && data.version is number && data.version >= 1
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['workspaceId', 'projectId', 'title', 'priority', 'status', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'projectId', 'projectName', 'title', 'description', 'priority', 'status', 'assigneeId', 'assigneeName', 'deadline', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId in ['NEXTGEN', 'UPSKILLS']
+        && isValidId(data.projectId)
+        && isValidOptionalString(data, 'projectName', 160)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+        && isValidOptionalString(data, 'description', 1500)
+        && data.priority in ['Low', 'Medium', 'High', 'Urgent']
+        && data.status in ['Todo', 'In Progress', 'Review', 'Done']
+        && isValidOptionalString(data, 'assigneeId', 128)
+        && isValidOptionalString(data, 'assigneeName', 120)
+        && isValidOptionalString(data, 'deadline', 40)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['workspaceId', 'idempotencyKey', 'invoiceNumber', 'customerName', 'entryType', 'amountCents', 'method', 'status', 'paymentDate', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['workspaceId', 'idempotencyKey', 'invoiceNumber', 'customerName', 'customerId', 'relatedType', 'relatedId', 'relatedTitle', 'entryType', 'amountCents', 'method', 'status', 'paymentDate', 'referenceNumber', 'originalPaymentId', 'notes', 'recordedByName', 'ownerId', 'createdAt'])
+        && data.workspaceId in ['UPSKILLS', 'NEXTGEN']
+        && isValidId(data.idempotencyKey)
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 60
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 140
+        && isValidOptionalString(data, 'customerId', 128)
+        && (!( 'relatedType' in data) || data.relatedType in ['COURSE', 'PROJECT', 'OTHER'])
+        && isValidOptionalString(data, 'relatedId', 128)
+        && isValidOptionalString(data, 'relatedTitle', 160)
+        && data.entryType in ['PAYMENT', 'REFUND', 'ADJUSTMENT']
+        && data.amountCents is number && data.amountCents > 0 && data.amountCents <= 10000000000
+        && data.method in ['UPI', 'Bank Transfer', 'Card', 'Cash', 'Cheque', 'Gateway']
+        && data.status in ['Pending', 'Successful', 'Failed', 'Refunded', 'Partially Refunded']
+        && data.paymentDate is string && data.paymentDate.size() <= 40
+        && isValidOptionalString(data, 'referenceNumber', 120)
+        && isValidOptionalString(data, 'originalPaymentId', 128)
+        && isValidOptionalString(data, 'notes', 1000)
+        && isValidOptionalString(data, 'recordedByName', 120)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFolder(data) {
+      return data.keys().hasAll(['workspaceId', 'name', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'name', 'parentId', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId in ['UPSKILLS', 'NEXTGEN', 'COMMON']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidOptionalString(data, 'parentId', 128)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocument(data) {
+      return data.keys().hasAll(['workspaceId', 'name', 'category', 'version', 'archived', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'folderId', 'name', 'category', 'description', 'tags', 'mimeType', 'sizeBytes', 'driveFileId', 'webViewLink', 'version', 'archived', 'uploadedByName', 'ownerId', 'createdAt', 'updatedAt'])
+        && data.workspaceId in ['UPSKILLS', 'NEXTGEN', 'COMMON']
+        && isValidOptionalString(data, 'folderId', 128)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.category in ['Agreements', 'MOU', 'Invoices', 'Receipts', 'Certificates', 'Business Documents', 'Legal Documents', 'Project Files', 'Student Documents', 'Personal & Common Documents', 'Other Documents']
+        && isValidOptionalString(data, 'description', 1000)
+        && (!( 'tags' in data) || isValidStringArray(data.tags, 10))
+        && isValidOptionalString(data, 'mimeType', 140)
+        && isValidOptionalNumber(data, 'sizeBytes', 0, 500000000)
+        && isValidOptionalString(data, 'driveFileId', 200)
+        && isValidOptionalString(data, 'webViewLink', 500)
+        && data.version is number && data.version >= 1
+        && data.archived is bool
+        && isValidOptionalString(data, 'uploadedByName', 120)
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['workspaceId', 'userId', 'type', 'title', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['workspaceId', 'userId', 'type', 'title', 'message', 'read', 'dedupeKey', 'createdAt'])
+        && data.workspaceId in ['UPSKILLS', 'NEXTGEN', 'COMMON']
+        && isValidId(data.userId)
+        && data.type is string && data.type.size() <= 60
+        && data.title is string && data.title.size() <= 160
+        && data.message is string && data.message.size() <= 500
+        && data.read is bool
+        && isValidOptionalString(data, 'dedupeKey', 200)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['workspaceId', 'actorId', 'action', 'entityType', 'entityId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['workspaceId', 'actorId', 'actorName', 'action', 'entityType', 'entityId', 'summary', 'createdAt'])
+        && data.workspaceId in ['UPSKILLS', 'NEXTGEN', 'COMMON']
+        && isValidId(data.actorId)
+        && isValidOptionalString(data, 'actorName', 120)
+        && data.action is string && data.action.size() <= 80
+        && data.entityType is string && data.entityType.size() <= 80
+        && data.entityId is string && data.entityId.size() <= 128
+        && data.summary is string && data.summary.size() <= 600
+        && data.createdAt is timestamp;
+    }
+
+    function isValidIdempotencyKey(data) {
+      return data.keys().hasAll(['workspaceId', 'scope', 'targetId', 'ownerId', 'createdAt'])
+        && data.keys().hasOnly(['workspaceId', 'scope', 'targetId', 'ownerId', 'createdAt'])
+        && data.workspaceId in ['UPSKILLS', 'NEXTGEN', 'COMMON']
+        && data.scope is string && data.scope.size() <= 60
+        && data.targetId is string && data.targetId.size() <= 128
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp;
+    }
+
+    // Users collection (PII isolated to owner, Super Admin, or same-workspace admins)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && (
+        request.auth.uid == userId ||
+        isSuperAdmin() ||
+        (hasProfile() && userDoc().role == 'BRAND_ADMIN')
+      );
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().role == 'BRAND_ADMIN');
+      allow create: if isValidId(userId) && isSignedIn() && isValidUser(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isBootstrapSuperAdmin() && request.auth.uid == userId) ||
+          (isSuperAdmin()) ||
+          (
+            request.auth.uid == userId &&
+            incoming().role == 'EMPLOYEE' &&
+            incoming().status == 'ACTIVE' &&
+            incoming().workspaces.hasOnly(['COMMON']) &&
+            incoming().email == request.auth.token.email
+          )
+        );
+      allow update: if isValidId(userId) && isSignedIn() && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'timezone', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
+    }
+
+    // Leads
+    match /leads/{leadId} {
+      allow get: if isValidId(leadId) && canAccessWorkspace(existing().workspaceId);
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && resource.data.workspaceId in userDoc().workspaces);
+      allow create: if isValidId(leadId) && isSignedIn() && isValidLead(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(incoming().workspaceId);
+      allow update: if isValidId(leadId) && isSignedIn() && isValidLead(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(existing().workspaceId)
+        && (
+          isBrandAdmin(existing().workspaceId) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'mobile', 'email', 'city', 'state', 'organization', 'source',
+            'campaign', 'status', 'interest', 'expectedValueCents', 'notes',
+            'nextFollowUpDate', 'assignedTo', 'assignedName', 'dedupeKey',
+            'convertedContactId', 'lat', 'lng', 'version', 'archived', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(leadId) && isBrandAdmin(existing().workspaceId);
+    }
+
+    // Append-only lead activity timeline
+    match /leadActivities/{activityId} {
+      allow get: if isValidId(activityId) && canAccessWorkspace(existing().workspaceId);
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && resource.data.workspaceId in userDoc().workspaces);
+      allow create: if isValidId(activityId) && isSignedIn() && isValidLeadActivity(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && canAccessWorkspace(incoming().workspaceId);
+      allow update, delete: if false;
+    }
+
+    // Follow-ups
+    match /followUps/{followUpId} {
+      allow get: if isValidId(followUpId) && canAccessWorkspace(existing().workspaceId);
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && resource.data.workspaceId in userDoc().workspaces);
+      allow create: if isValidId(followUpId) && isSignedIn() && isValidFollowUp(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(incoming().workspaceId);
+      allow update: if isValidId(followUpId) && isSignedIn() && isValidFollowUp(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(existing().workspaceId)
+        && (
+          isBrandAdmin(existing().workspaceId) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['dueAt', 'nextFollowUpAt', 'notes', 'status', 'assignedTo', 'assignedName', 'meetLink', 'calendarEventId', 'updatedAt'])
+        );
+      allow delete: if isValidId(followUpId) && isBrandAdmin(existing().workspaceId);
+    }
+
+    // Contacts (Customers / Clients)
+    match /contacts/{contactId} {
+      allow get: if isValidId(contactId) && canAccessWorkspace(existing().workspaceId);
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && resource.data.workspaceId in userDoc().workspaces);
+      allow create: if isValidId(contactId) && isSignedIn() && isValidContact(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(incoming().workspaceId);
+      allow update: if isValidId(contactId) && isSignedIn() && isValidContact(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(existing().workspaceId);
+      allow delete: if isValidId(contactId) && isBrandAdmin(existing().workspaceId);
+    }
+
+    // UpSkills: Courses
+    match /courses/{courseId} {
+      allow get: if isValidId(courseId) && canAccessWorkspace('UPSKILLS');
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && 'UPSKILLS' in userDoc().workspaces && resource.data.workspaceId == 'UPSKILLS');
+      allow create: if isValidId(courseId) && isSignedIn() && isValidCourse(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('UPSKILLS');
+      allow update: if isValidId(courseId) && isSignedIn() && isValidCourse(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('UPSKILLS');
+      allow delete: if isValidId(courseId) && isBrandAdmin('UPSKILLS');
+    }
+
+    // UpSkills: Batches
+    match /batches/{batchId} {
+      allow get: if isValidId(batchId) && canAccessWorkspace('UPSKILLS');
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && 'UPSKILLS' in userDoc().workspaces && resource.data.workspaceId == 'UPSKILLS');
+      allow create: if isValidId(batchId) && isSignedIn() && isValidBatch(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('UPSKILLS');
+      allow update: if isValidId(batchId) && isSignedIn() && isValidBatch(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('UPSKILLS');
+      allow delete: if isValidId(batchId) && isBrandAdmin('UPSKILLS');
+    }
+
+    // UpSkills: Students
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && canAccessWorkspace('UPSKILLS');
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && 'UPSKILLS' in userDoc().workspaces && resource.data.workspaceId == 'UPSKILLS');
+      allow create: if isValidId(studentId) && isSignedIn() && isValidStudent(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('UPSKILLS');
+      allow update: if isValidId(studentId) && isSignedIn() && isValidStudent(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('UPSKILLS');
+      allow delete: if isValidId(studentId) && isBrandAdmin('UPSKILLS');
+    }
+
+    // UpSkills: Partners
+    match /partners/{partnerId} {
+      allow get: if isValidId(partnerId) && canAccessWorkspace('UPSKILLS');
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && 'UPSKILLS' in userDoc().workspaces && resource.data.workspaceId == 'UPSKILLS');
+      allow create: if isValidId(partnerId) && isSignedIn() && isValidPartner(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('UPSKILLS');
+      allow update: if isValidId(partnerId) && isSignedIn() && isValidPartner(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('UPSKILLS');
+      allow delete: if isValidId(partnerId) && isBrandAdmin('UPSKILLS');
+    }
+
+    // UpSkills: Commissions (terminal Paid lock except Super Admin)
+    match /commissions/{commissionId} {
+      allow get: if isValidId(commissionId) && canAccessWorkspace('UPSKILLS');
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && 'UPSKILLS' in userDoc().workspaces && resource.data.workspaceId == 'UPSKILLS');
+      allow create: if isValidId(commissionId) && isSignedIn() && isValidCommission(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canWriteFinance('UPSKILLS');
+      allow update: if isValidId(commissionId) && isSignedIn() && isValidCommission(incoming())
+        && incoming().sourcePaymentId == existing().sourcePaymentId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isBrandAdmin('UPSKILLS')
+        && (existing().status != 'Paid' || isSuperAdmin());
+      allow delete: if false;
+    }
+
+    // NextGen: Quotations
+    match /quotations/{quotationId} {
+      allow get: if isValidId(quotationId) && canAccessWorkspace('NEXTGEN');
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && 'NEXTGEN' in userDoc().workspaces && resource.data.workspaceId == 'NEXTGEN');
+      allow create: if isValidId(quotationId) && isSignedIn() && isValidQuotation(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('NEXTGEN');
+      allow update: if isValidId(quotationId) && isSignedIn() && isValidQuotation(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('NEXTGEN');
+      allow delete: if isValidId(quotationId) && isBrandAdmin('NEXTGEN');
+    }
+
+    // NextGen: Agreements
+    match /agreements/{agreementId} {
+      allow get: if isValidId(agreementId) && canAccessWorkspace('NEXTGEN');
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && 'NEXTGEN' in userDoc().workspaces && resource.data.workspaceId == 'NEXTGEN');
+      allow create: if isValidId(agreementId) && isSignedIn() && isValidAgreement(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('NEXTGEN');
+      allow update: if isValidId(agreementId) && isSignedIn() && isValidAgreement(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('NEXTGEN');
+      allow delete: if isValidId(agreementId) && isBrandAdmin('NEXTGEN');
+    }
+
+    // NextGen: Projects
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && canAccessWorkspace('NEXTGEN');
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && 'NEXTGEN' in userDoc().workspaces && resource.data.workspaceId == 'NEXTGEN');
+      allow create: if isValidId(projectId) && isSignedIn() && isValidProject(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('NEXTGEN');
+      allow update: if isValidId(projectId) && isSignedIn() && isValidProject(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace('NEXTGEN');
+      allow delete: if isValidId(projectId) && isBrandAdmin('NEXTGEN');
+    }
+
+    // Tasks
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && canAccessWorkspace(existing().workspaceId);
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && resource.data.workspaceId in userDoc().workspaces);
+      allow create: if isValidId(taskId) && isSignedIn() && isValidTask(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(incoming().workspaceId);
+      allow update: if isValidId(taskId) && isSignedIn() && isValidTask(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(existing().workspaceId);
+      allow delete: if isValidId(taskId) && isBrandAdmin(existing().workspaceId);
+    }
+
+    // Immutable Append-Only Financial Ledger
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && canAccessWorkspace(existing().workspaceId);
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && resource.data.workspaceId in userDoc().workspaces);
+      allow create: if isValidId(paymentId) && isSignedIn() && isValidPayment(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && canWriteFinance(incoming().workspaceId);
+      allow update, delete: if false;
+    }
+
+    // Idempotency transaction locks (create-once, immutable)
+    match /idempotencyKeys/{keyId} {
+      allow get: if isValidId(keyId) && isActiveUser();
+      allow list: if false;
+      allow create: if isValidId(keyId) && isSignedIn() && isValidIdempotencyKey(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && canAccessWorkspace(incoming().workspaceId);
+      allow update, delete: if false;
+    }
+
+    // Document Vault: Folders
+    match /folders/{folderId} {
+      allow get: if isValidId(folderId) && canAccessWorkspace(existing().workspaceId);
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && resource.data.workspaceId in userDoc().workspaces);
+      allow create: if isValidId(folderId) && isSignedIn() && isValidFolder(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(incoming().workspaceId);
+      allow update: if isValidId(folderId) && isSignedIn() && isValidFolder(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(existing().workspaceId);
+      allow delete: if isValidId(folderId) && isBrandAdmin(existing().workspaceId);
+    }
+
+    // Document Vault: Metadata Documents
+    match /documents/{docId} {
+      allow get: if isValidId(docId) && canAccessWorkspace(existing().workspaceId);
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().status == 'ACTIVE' && resource.data.workspaceId in userDoc().workspaces);
+      allow create: if isValidId(docId) && isSignedIn() && isValidDocument(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(incoming().workspaceId);
+      allow update: if isValidId(docId) && isSignedIn() && isValidDocument(incoming())
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && canAccessWorkspace(existing().workspaceId);
+      allow delete: if isValidId(docId) && isSuperAdmin();
+    }
+
+    // Notifications (strictly per-user)
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isSuperAdmin());
+      allow create: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming())
+        && incoming().createdAt == request.time
+        && isActiveUser();
+      allow update: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming())
+        && (existing().userId == request.auth.uid || isSuperAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isValidId(notificationId) && isSignedIn() && (existing().userId == request.auth.uid || isSuperAdmin());
+    }
+
+    // Append-only Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && (isSuperAdmin() || isBrandAdmin(existing().workspaceId));
+      allow list: if isSuperAdmin() || (hasProfile() && userDoc().role == 'BRAND_ADMIN' && resource.data.workspaceId in userDoc().workspaces);
+      allow create: if isValidId(logId) && isSignedIn() && isValidAuditLog(incoming())
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && isActiveUser();
+      allow update, delete: if false;
+    }
+  }
+}

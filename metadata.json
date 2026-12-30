@@ -1,0 +1,6 @@
+{
+  "name": "NextGen CRM",
+  "description": "Multi-brand business CRM for UpSkills by NextGen and NextGen Web Services with role-based access, leads pipeline, education and project workflows, financial ledger, document vault, analytics, Google Workspace, Google Maps, and 3D operations view.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
